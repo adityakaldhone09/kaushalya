@@ -1,6 +1,6 @@
 import { type ReactNode } from 'react';
 import { Link, useLocation } from 'wouter';
-import { ArrowRight, BarChart3, BriefcaseBusiness, Building2, Check, ChevronDown, CircleAlert, Compass, FileText, LayoutDashboard, LogOut, Menu, Network, Search, ShieldCheck, Sparkles, Target, UsersRound, X } from 'lucide-react';
+import { ArrowRight, BarChart3, BriefcaseBusiness, Check, ChevronDown, CircleAlert, ClipboardCheck, Compass, FileText, LayoutDashboard, LogOut, Mail, Menu, Network, ShieldCheck, Sparkles, Target, UsersRound, X } from 'lucide-react';
 import { useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useLocation as useWouterLocation } from 'wouter';
@@ -24,14 +24,26 @@ const adminLinks = [
   { href: '/admin/predictions', label: 'Forecasts', icon: BarChart3 },
   { href: '/admin/program-impact', label: 'Program impact', icon: ShieldCheck },
 ];
+const superAdminExtraLinks = [
+  { href: '/admin/email-logs', label: 'Email logs', icon: Mail },
+];
 const traineeLinks = [
   { href: '/trainee/dashboard', label: 'My overview', icon: LayoutDashboard },
   { href: '/trainee/profile', label: 'Profile', icon: UsersRound },
   { href: '/trainee/skills', label: 'My skills', icon: Target },
   { href: '/trainee/skill-gap', label: 'Skill gap', icon: Compass },
+  { href: '/trainee/assessment', label: 'Assessments', icon: ClipboardCheck },
   { href: '/trainee/jobs', label: 'Job matches', icon: BriefcaseBusiness },
   { href: '/trainee/training', label: 'Training', icon: FileText },
   { href: '/trainee/recommendations', label: 'Recommendations', icon: Sparkles },
+];
+const employerLinks = [
+  { href: '/employer/dashboard', label: 'Overview', icon: LayoutDashboard },
+  { href: '/employer/jobs', label: 'Job postings', icon: BriefcaseBusiness },
+];
+const instituteLinks = [
+  { href: '/institute/dashboard', label: 'Overview', icon: LayoutDashboard },
+  { href: '/institute/programs', label: 'Programs', icon: FileText },
 ];
 
 export function AppShell({ role, children }: { role: 'admin' | 'trainee' | 'employer' | 'institute'; children: ReactNode }) {
@@ -39,7 +51,14 @@ export function AppShell({ role, children }: { role: 'admin' | 'trainee' | 'empl
   const [location] = useLocation();
   const [, setLocation] = useWouterLocation();
   const { user, logout } = useAuth();
-  const links = role === 'admin' ? adminLinks : role === 'trainee' ? traineeLinks : [];
+  const links =
+    role === 'admin'
+      ? [...adminLinks, ...(user?.role === 'SUPER_ADMIN' ? superAdminExtraLinks : [])]
+      : role === 'trainee'
+        ? traineeLinks
+        : role === 'employer'
+          ? employerLinks
+          : instituteLinks;
   const roleLabel = role === 'admin' ? 'Government workspace' : role === 'trainee' ? 'Trainee workspace' : role === 'employer' ? 'Employer workspace' : 'Institute workspace';
   const displayName = user?.name || roleLabel;
   const initials = displayName.split(' ').map((w: string) => w[0]).join('').toUpperCase().slice(0, 2);
@@ -65,8 +84,8 @@ export function AppShell({ role, children }: { role: 'admin' | 'trainee' | 'empl
       {links.length > 0 && <nav className="flex-1 space-y-1 px-3 py-5">{links.map((item) => { const Icon = item.icon; const active = location === item.href; return <Link key={item.href} href={item.href} onClick={() => setOpen(false)} data-testid={`link-${item.label.toLowerCase().replaceAll(' ', '-')}`} className={cx("group flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13px] transition-colors", active ? "bg-sidebar-accent text-sidebar-accent-foreground" : "text-sidebar-foreground/65 hover:bg-sidebar-accent/60 hover:text-sidebar-foreground")}><Icon className={cx("size-[17px]", active ? "text-accent" : "text-sidebar-foreground/45 group-hover:text-accent")} /><span>{item.label}</span>{active && <span className="ml-auto size-1.5 rounded-full bg-accent" />}</Link>; })}</nav>}
       <div className="border-t border-sidebar-border p-4">
         <div className="rounded-xl bg-sidebar-accent/60 p-3">
-          <div className="flex items-center gap-2 text-xs font-semibold"><span className="size-2 rounded-full bg-[#78c69b]" />Data systems online</div>
-          <p className="mt-1.5 text-[11px] leading-4 text-sidebar-foreground/55">Last sync 18 minutes ago across 18 districts.</p>
+          <div className="flex items-center gap-2 text-xs font-semibold"><span className="size-2 rounded-full bg-[#78c69b]" />Workspace active</div>
+          <p className="mt-1.5 text-[11px] leading-4 text-sidebar-foreground/55">Connected to KAUSHALYA live API.</p>
         </div>
         <Link href="/" data-testid="link-back-to-home" className="mt-3 block px-2 text-xs text-sidebar-foreground/45 hover:text-sidebar-foreground">Return to public site</Link>
         <button onClick={handleLogout} data-testid="button-logout" className="mt-2 flex w-full items-center gap-2 px-2 py-1.5 text-xs text-sidebar-foreground/45 hover:text-sidebar-foreground rounded-lg hover:bg-sidebar-accent/60 transition-colors">
@@ -83,7 +102,6 @@ export function AppShell({ role, children }: { role: 'admin' | 'trainee' | 'empl
           <span className="hidden text-xs text-muted-foreground md:block">{roleLabel} / <span className="text-foreground">{location.split('/').slice(-1)[0]?.replaceAll('-', ' ')}</span></span>
         </div>
         <div className="flex items-center gap-3">
-          <button data-testid="button-global-search" className="hidden items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground hover:bg-muted sm:flex"><Search className="size-3.5" />Search workspace <span className="ml-3 rounded border border-border px-1.5 py-0.5 text-[10px]">⌘ K</span></button>
           <div className="grid size-8 place-items-center rounded-full bg-primary text-xs font-bold text-primary-foreground" data-testid="avatar-user" title={displayName}>{initials}</div>
         </div>
       </header>
