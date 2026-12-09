@@ -143,3 +143,11 @@
 @keyframes pulse-bar { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
 .animate-rise { animation: rise .55s ease-out both; }
 .animate-pulse-bar { animation: pulse-bar 1.6s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-rise,
+  .animate-pulse-bar {
+    animation: none !important;
+    transition: none !important;
+  }
+}
