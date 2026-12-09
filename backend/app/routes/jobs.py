@@ -5,7 +5,7 @@ from motor.motor_asyncio import AsyncIOMotorDatabase
 from bson import ObjectId
 from pydantic import BaseModel
 
-from app.auth.dependencies import get_current_user, get_optional_user
+from app.auth.dependencies import get_current_user, get_optional_user, require_role
 from app.database.connection import get_db
 from app.schemas.job import JobCreate, JobUpdate, JobApplicationCreate
 from app.services.job_matching import get_job_matches
@@ -20,6 +20,11 @@ _AGO = {0: "Today", 1: "1 day ago", 2: "2 days ago", 3: "3 days ago", 4: "4 days
 
 class ApplicationStatusUpdate(BaseModel):
     status: str
+
+def _parse_object_id(raw_id: str, label: str = "Resource") -> ObjectId:
+    if not ObjectId.is_valid(raw_id):
+        raise HTTPException(status_code=404, detail=f"{label} not found")
+    return ObjectId(raw_id)
 
 def _fmt_posted(dt) -> str:
     if not dt:
@@ -80,7 +85,7 @@ async def list_jobs(
 
 @router.get("/jobs/{job_id}")
 async def get_job(job_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
-    doc = await db.jobs.find_one({"_id": ObjectId(job_id)})
+    doc = await db.jobs.find_one({"_id": _parse_object_id(job_id, "Job")})
     if not doc:
         raise HTTPException(status_code=404, detail="Job not found")
     return _job_doc(doc)
@@ -88,7 +93,7 @@ async def get_job(job_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
 @router.post("/jobs", status_code=201)
 async def create_job(
     body: JobCreate,
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_role("EMPLOYER", "GOVERNMENT_ADMIN", "SUPER_ADMIN")),
     db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     now = utcnow()
@@ -113,7 +118,8 @@ async def update_job(
     user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_db),
 ):
-    job = await db.jobs.find_one({"_id": ObjectId(job_id)})
+    oid = _parse_object_id(job_id, "Job")
+    job = await db.jobs.find_one({"_id": oid})
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     if job.get("employer_id") != str(user["_id"]) and user.get("role") not in ("SUPER_ADMIN",):
@@ -121,7 +127,7 @@ async def update_job(
     update = {k: v for k, v in body.model_dump().items() if v is not None}
     update["updated_at"] = utcnow()
     result = await db.jobs.find_one_and_update(
-        {"_id": ObjectId(job_id)}, {"$set": update}, return_document=True
+        {"_id": oid}, {"$set": update}, return_document=True
     )
     return _job_doc(result)
 
@@ -131,12 +137,13 @@ async def delete_job(
     user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_db),
 ):
-    job = await db.jobs.find_one({"_id": ObjectId(job_id)})
+    oid = _parse_object_id(job_id, "Job")
+    job = await db.jobs.find_one({"_id": oid})
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     if job.get("employer_id") != str(user["_id"]) and user.get("role") not in ("SUPER_ADMIN",):
         raise HTTPException(status_code=403, detail="Forbidden")
-    await db.jobs.delete_one({"_id": ObjectId(job_id)})
+    await db.jobs.delete_one({"_id": oid})
 
 @router.post("/jobs/{job_id}/apply", status_code=201)
 async def apply_to_job(
@@ -146,12 +153,15 @@ async def apply_to_job(
     user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_db),
 ):
-    job = await db.jobs.find_one({"_id": ObjectId(job_id)})
+    job_oid = _parse_object_id(job_id, "Job")
+    job = await db.jobs.find_one({"_id": job_oid})
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
+    if body.trainee_id and body.trainee_id != str(user["_id"]) and user.get("role") not in ("GOVERNMENT_ADMIN", "SUPER_ADMIN"):
+        raise HTTPException(status_code=403, detail="Cannot apply on behalf of another user")
     trainee_id = body.trainee_id or str(user["_id"])
-    trainee = await db.users.find_one({"_id": ObjectId(trainee_id)})
+    trainee = await db.users.find_one({"_id": _parse_object_id(trainee_id, "Trainee")})
     
     existing = await db.job_applications.find_one({"job_id": job_id, "trainee_id": trainee_id})
     if existing:
@@ -168,14 +178,15 @@ async def apply_to_job(
     }
     result = await db.job_applications.insert_one(doc)
     doc["_id"] = result.inserted_id
-    await db.jobs.update_one({"_id": ObjectId(job_id)}, {"$inc": {"applicants": 1}})
+    await db.jobs.update_one({"_id": job_oid}, {"$inc": {"applicants": 1}})
     
     # Send email notification to trainee
     if trainee:
         email_service.send_job_application_email(background_tasks, trainee.get("email"), trainee.get("name"),
             {"Job Title": job.get("title"), "Company": job.get("company"), "Status": "Application submitted"}, str(trainee["_id"]))
         
-    employer = await db.users.find_one({"_id": ObjectId(job.get("employer_id"))})
+    employer_id = job.get("employer_id")
+    employer = await db.users.find_one({"_id": ObjectId(employer_id)}) if employer_id and ObjectId.is_valid(employer_id) else None
     if employer:
         email_service.send_job_application_email(background_tasks, employer.get("email"), employer.get("name"),
             {"Job Title": job.get("title"), "Applicant": trainee.get("name") if trainee else "Unknown"}, str(employer["_id"]))
@@ -188,7 +199,7 @@ async def get_job_applications(
     user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_db),
 ):
-    job = await db.jobs.find_one({"_id": ObjectId(job_id)})
+    job = await db.jobs.find_one({"_id": _parse_object_id(job_id, "Job")})
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     if job.get("employer_id") != str(user["_id"]) and user.get("role") not in ("SUPER_ADMIN", "GOVERNMENT_ADMIN"):
@@ -205,20 +216,24 @@ async def update_application_status(
     user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_db),
 ):
-    app_doc = await db.job_applications.find_one({"_id": ObjectId(application_id)})
+    app_oid = _parse_object_id(application_id, "Application")
+    app_doc = await db.job_applications.find_one({"_id": app_oid})
     if not app_doc:
         raise HTTPException(status_code=404, detail="Application not found")
         
-    job = await db.jobs.find_one({"_id": ObjectId(app_doc["job_id"])})
+    job = await db.jobs.find_one({"_id": _parse_object_id(app_doc["job_id"], "Job")})
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
     if job.get("employer_id") != str(user["_id"]) and user.get("role") not in ("SUPER_ADMIN",):
         raise HTTPException(status_code=403, detail="Forbidden")
         
     await db.job_applications.update_one(
-        {"_id": ObjectId(application_id)},
+        {"_id": app_oid},
         {"$set": {"status": body.status, "updated_at": utcnow()}}
     )
     
-    trainee = await db.users.find_one({"_id": ObjectId(app_doc["trainee_id"])})
+    trainee_id = app_doc.get("trainee_id")
+    trainee = await db.users.find_one({"_id": ObjectId(trainee_id)}) if trainee_id and ObjectId.is_valid(trainee_id) else None
     if trainee:
         details = {"Job Title": job.get("title"), "Company": job.get("company"), "Next Steps": "Check your KAUSHALYA dashboard."}
         if body.status.lower() in ("selected", "accepted", "shortlisted"):

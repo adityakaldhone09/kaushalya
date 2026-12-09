@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from bson import ObjectId
 
-from app.auth.dependencies import get_current_user
+from app.auth.dependencies import get_current_user, require_role
 from app.database.connection import get_db
 from app.services.email_service import email_service
 from app.schemas.training import (
@@ -17,6 +17,11 @@ from app.models.base import utcnow
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Training"])
+
+def _parse_object_id(raw_id: str, label: str = "Resource") -> ObjectId:
+    if not ObjectId.is_valid(raw_id):
+        raise HTTPException(status_code=404, detail=f"{label} not found")
+    return ObjectId(raw_id)
 
 def _program_doc(doc: dict) -> dict:
     s = serialize_doc(doc) or {}
@@ -56,7 +61,7 @@ async def list_programs(
 
 @router.get("/training-programs/{program_id}")
 async def get_program(program_id: str, db: AsyncIOMotorDatabase = Depends(get_db)):
-    doc = await db.training_programs.find_one({"_id": ObjectId(program_id)})
+    doc = await db.training_programs.find_one({"_id": _parse_object_id(program_id, "Program")})
     if not doc:
         raise HTTPException(status_code=404, detail="Program not found")
     return _program_doc(doc)
@@ -64,7 +69,7 @@ async def get_program(program_id: str, db: AsyncIOMotorDatabase = Depends(get_db
 @router.post("/training-programs", status_code=201)
 async def create_program(
     body: TrainingProgramCreate,
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(require_role("TRAINING_INSTITUTE", "GOVERNMENT_ADMIN", "SUPER_ADMIN")),
     db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     doc = {
@@ -90,13 +95,17 @@ async def update_program(
     user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_db),
 ):
+    oid = _parse_object_id(program_id, "Program")
+    existing = await db.training_programs.find_one({"_id": oid})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Program not found")
+    if existing.get("created_by") != str(user["_id"]) and user.get("role") not in ("GOVERNMENT_ADMIN", "SUPER_ADMIN"):
+        raise HTTPException(status_code=403, detail="Forbidden")
     update = {k: v for k, v in body.model_dump().items() if v is not None}
     update["updated_at"] = utcnow()
     result = await db.training_programs.find_one_and_update(
-        {"_id": ObjectId(program_id)}, {"$set": update}, return_document=True
+        {"_id": oid}, {"$set": update}, return_document=True
     )
-    if not result:
-        raise HTTPException(status_code=404, detail="Program not found")
     return _program_doc(result)
 
 @router.delete("/training-programs/{program_id}", status_code=204)
@@ -107,7 +116,7 @@ async def delete_program(
 ):
     if user.get("role") not in ("SUPER_ADMIN", "GOVERNMENT_ADMIN"):
         raise HTTPException(status_code=403, detail="Admin required")
-    await db.training_programs.delete_one({"_id": ObjectId(program_id)})
+    await db.training_programs.delete_one({"_id": _parse_object_id(program_id, "Program")})
 
 @router.post("/enrollments", status_code=201)
 async def enroll(
@@ -117,7 +126,8 @@ async def enroll(
     db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     user_id = str(user["_id"])
-    program = await db.training_programs.find_one({"_id": ObjectId(body.program_id)})
+    program_oid = _parse_object_id(body.program_id, "Program")
+    program = await db.training_programs.find_one({"_id": program_oid})
     if not program:
         raise HTTPException(status_code=404, detail="Program not found")
 
@@ -137,7 +147,7 @@ async def enroll(
     result = await db.enrollments.insert_one(doc)
     doc["_id"] = result.inserted_id
     await db.training_programs.update_one(
-        {"_id": ObjectId(body.program_id)}, {"$inc": {"enrolled": 1}}
+        {"_id": program_oid}, {"$inc": {"enrolled": 1}}
     )
     
     email_service.send_training_enrollment_email(background_tasks, user.get("email"), user.get("name"),
@@ -163,16 +173,20 @@ async def update_enrollment(
     user: dict = Depends(get_current_user),
     db: AsyncIOMotorDatabase = Depends(get_db),
 ):
+    oid = _parse_object_id(enrollment_id, "Enrollment")
+    existing = await db.enrollments.find_one({"_id": oid})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Enrollment not found")
+    if existing.get("trainee_id") != str(user["_id"]) and user.get("role") not in ("TRAINING_INSTITUTE", "GOVERNMENT_ADMIN", "SUPER_ADMIN"):
+        raise HTTPException(status_code=403, detail="Forbidden")
     update: dict = {"status": body.status, "updated_at": utcnow()}
     if body.status == "COMPLETED":
         update["completed_at"] = utcnow()
     result = await db.enrollments.find_one_and_update(
-        {"_id": ObjectId(enrollment_id)}, {"$set": update}, return_document=True
+        {"_id": oid}, {"$set": update}, return_document=True
     )
-    if not result:
-        raise HTTPException(status_code=404, detail="Enrollment not found")
-        
-    trainee = await db.users.find_one({"_id": ObjectId(result["trainee_id"])})
+    trainee_id = result.get("trainee_id")
+    trainee = await db.users.find_one({"_id": ObjectId(trainee_id)}) if trainee_id and ObjectId.is_valid(trainee_id) else None
     if trainee:
         if body.status == "COMPLETED":
             email_service.send_training_completion_email(background_tasks, trainee.get("email"), trainee.get("name"),
